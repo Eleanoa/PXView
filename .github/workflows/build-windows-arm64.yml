@@ -1,0 +1,328 @@
+name: PXView Build (Windows ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (leave empty to read DS_VERSION from CMakeLists.txt)'
+        required: false
+        default: ''
+      enable_webui:
+        description: 'Build bundled Vite Web UI'
+        required: true
+        default: true
+        type: boolean
+      enable_tauri:
+        description: 'Build PXView-Agent Tauri desktop wrapper (requires Rust + MSVC ARM64)'
+        required: true
+        default: false
+        type: boolean
+      publish_release:
+        description: 'Publish ARM64 portable zip to a draft GitHub Release'
+        required: true
+        default: false
+        type: boolean
+  push:
+    branches:
+      - windows-arm64
+
+jobs:
+  windows-arm64:
+    name: Windows ARM64 (MSYS2 CLANGARM64)
+    runs-on: windows-11-arm
+    permissions:
+      contents: write
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_MAXSIZE: "1G"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,pch_defines,include_file_mtime,include_file_ctime
+      CCACHE_BASEDIR: ${{ github.workspace }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Setup MSYS2 (CLANGARM64)
+        uses: msys2/setup-msys2@v2
+        with:
+          update: true
+          msystem: CLANGARM64
+          install: >-
+            mingw-w64-clang-aarch64-toolchain
+            mingw-w64-clang-aarch64-cmake
+            mingw-w64-clang-aarch64-ninja
+            mingw-w64-clang-aarch64-pkgconf
+            mingw-w64-clang-aarch64-qt6-base
+            mingw-w64-clang-aarch64-qt6-svg
+            mingw-w64-clang-aarch64-qt6-websockets
+            mingw-w64-clang-aarch64-qt6-multimedia
+            mingw-w64-clang-aarch64-qt6-serialport
+            mingw-w64-clang-aarch64-glib2
+            mingw-w64-clang-aarch64-boost
+            mingw-w64-clang-aarch64-fftw
+            mingw-w64-clang-aarch64-zlib
+            mingw-w64-clang-aarch64-python
+            mingw-w64-clang-aarch64-libzip
+            mingw-w64-clang-aarch64-nettle
+            mingw-w64-clang-aarch64-libftdi
+            mingw-w64-clang-aarch64-libusb
+            mingw-w64-clang-aarch64-lcms2
+            mingw-w64-clang-aarch64-nlohmann-json
+            mingw-w64-clang-aarch64-ntldd
+            mingw-w64-clang-aarch64-ccache
+            zip
+            unzip
+
+      - name: Configure Git line endings
+        shell: pwsh
+        run: git config --global core.autocrlf input
+
+      - name: Checkout PXView repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-windows-arm64-${{ github.run_id }}
+          restore-keys: ccache-windows-arm64-
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            MAJOR=$(sed -n 's/^[[:space:]]*set(DS_VERSION_MAJOR[[:space:]]*\([0-9]*\).*/\1/p' CMakeLists.txt | head -1 || true)
+            MINOR=$(sed -n 's/^[[:space:]]*set(DS_VERSION_MINOR[[:space:]]*\([0-9]*\).*/\1/p' CMakeLists.txt | head -1 || true)
+            MICRO=$(sed -n 's/^[[:space:]]*set(DS_VERSION_MICRO[[:space:]]*\([0-9]*\).*/\1/p' CMakeLists.txt | head -1 || true)
+            if [ -z "$MAJOR" ] || [ -z "$MINOR" ] || [ -z "$MICRO" ]; then
+              echo "ERROR: Failed to parse DS_VERSION_MAJOR/MINOR/MICRO from CMakeLists.txt" >&2
+              exit 1
+            fi
+            VER="${MAJOR}.${MINOR}.${MICRO}"
+          fi
+          echo "value=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VER}"
+
+      - name: Stamp version into build files
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" tools/bump_version.py "${{ steps.version.outputs.value }}"
+
+      - name: Setup Node.js (for Web UI)
+        if: ${{ github.event.inputs.enable_webui == 'true' || github.event.inputs.enable_tauri == 'true' || github.event_name == 'push' }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust toolchain (optional Tauri desktop app)
+        if: ${{ github.event.inputs.enable_tauri == 'true' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust (optional Tauri)
+        if: ${{ github.event.inputs.enable_tauri == 'true' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: web/src-tauri
+          cache-on-failure: true
+
+      - name: Print toolchain info & reset ccache stats
+        run: |
+          echo "MSYSTEM=${MSYSTEM}"
+          echo "MINGW_PREFIX=${MINGW_PREFIX}"
+          clang --version
+          clang++ --version
+          cmake --version
+          python3 --version
+          ccache -p | sed -n '/compiler_check\|sloppiness\|base_dir\|max_size/p'
+          ccache -z
+
+      - name: Configure CMake
+        env:
+          ENABLE_TAURI_INPUT: ${{ github.event.inputs.enable_tauri || 'false' }}
+        run: |
+          TAURI_FLAG="OFF"
+          EXTRA_CMAKE_ARGS=()
+          export PATH="/c/Program Files/nodejs:$PATH"
+
+          if [ "$ENABLE_TAURI_INPUT" = "true" ]; then
+            TAURI_FLAG="ON"
+            CARGO_BIN="$(cygpath "${CARGO_HOME:-/c/Users/runner/.cargo}/bin" 2>/dev/null || echo /c/Users/runner/.cargo/bin)"
+            export PATH="${CARGO_BIN}:$PATH"
+            EXTRA_CMAKE_ARGS+=(
+              "-DCARGO_EXECUTABLE=${CARGO_BIN}/cargo.exe"
+              "-DRUSTC_EXECUTABLE=${CARGO_BIN}/rustc.exe"
+            )
+          fi
+
+          NPM_PATH="$(command -v npm.cmd || command -v npm || true)"
+          if [ -n "$NPM_PATH" ]; then
+            EXTRA_CMAKE_ARGS+=("-DNPM_EXECUTABLE=${NPM_PATH}")
+          fi
+
+          mkdir -p build && cd build
+          cmake .. -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TAURI="${TAURI_FLAG}" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_INSTALL_PREFIX=../install.dir \
+            "${EXTRA_CMAKE_ARGS[@]}"
+
+      - name: Build and Install Web UI
+        if: ${{ github.event.inputs.enable_webui == 'true' || github.event_name == 'push' }}
+        run: |
+          export PATH="/c/Program Files/nodejs:$PATH"
+          if command -v npm >/dev/null 2>&1 || command -v npm.cmd >/dev/null 2>&1; then
+            cd build && ninja install-webui
+          else
+            echo "::warning::npm not found, skipping Web UI build"
+          fi
+
+      - name: Build Tauri desktop app
+        if: ${{ github.event.inputs.enable_tauri == 'true' }}
+        run: |
+          CARGO_BIN="$(cygpath "${CARGO_HOME:-/c/Users/runner/.cargo}/bin" 2>/dev/null || echo /c/Users/runner/.cargo/bin)"
+          export PATH="${CARGO_BIN}:/c/Program Files/nodejs:$PATH"
+          cd build && ninja tauri-desktop
+
+      - name: Build PXView (ARM64)
+        run: cd build && ninja -j $(nproc)
+
+      - name: Install
+        run: cd build && ninja install
+
+      - name: ccache statistics
+        run: ccache -s
+
+      - name: Package (bundle ARM64 DLLs and resources)
+        run: |
+          chmod +x window/copy-deps.sh
+          bash window/package.sh
+
+      - name: Verify ARM64 binaries, DLLs, Python runtime, and headless launch
+        run: |
+          set -euo pipefail
+
+          echo "=== 1. Verify ARM64 PE Machine Header ==="
+          for BIN in package/PXView.exe package/pxviewd.exe package/python.exe; do
+            test -f "$BIN" || { echo "FATAL: $BIN missing"; exit 1; }
+            HDR=$(llvm-readobj --file-header "$BIN" | grep -i "Machine:" || true)
+            echo "  $BIN -> $HDR"
+            if ! printf '%s' "$HDR" | grep -qi "ARM64"; then
+              echo "FATAL: $BIN is NOT an ARM64 PE binary!" >&2
+              exit 1
+            fi
+          done
+
+          echo ""
+          echo "=== 2. Verify all MinGW DLL dependencies are bundled in package/ ==="
+          RAW_NTLDD=$(ntldd -R package/PXView.exe 2>&1 | tr -d '\r' || true)
+          NOT_FOUND=$(printf '%s\n' "$RAW_NTLDD" | grep -i "not found" || true)
+          if [ -n "$NOT_FOUND" ]; then
+            echo "FATAL: Unresolved DLL dependencies in package/PXView.exe:" >&2
+            echo "$NOT_FOUND" >&2
+            exit 1
+          fi
+          MISSING_COUNT=0
+          while IFS= read -r win_dep; do
+            [ -n "$win_dep" ] || continue
+            unix_dep=$(cygpath -u "$win_dep" 2>/dev/null || printf '%s' "$win_dep")
+            unix_lc=$(printf '%s' "$unix_dep" | tr '[:upper:]' '[:lower:]')
+            case "$unix_lc" in
+              /clangarm64/*)
+                base=$(basename "$unix_dep")
+                if [ ! -f "package/$base" ]; then
+                  echo "FATAL: Missing bundled DLL in package/: $base (from $unix_dep)" >&2
+                  MISSING_COUNT=$((MISSING_COUNT + 1))
+                fi
+                ;;
+            esac
+          done < <(printf '%s\n' "$RAW_NTLDD" | sed -n 's/.*=>[[:space:]]*\(.*\)[[:space:]]*(0x[0-9a-fA-F]*).*/\1/p')
+          if [ "$MISSING_COUNT" -gt 0 ]; then
+            echo "FATAL: $MISSING_COUNT CLANGARM64 DLL(s) were not bundled into package/" >&2
+            exit 1
+          fi
+          echo "  OK: All CLANGARM64 DLL dependencies of package/PXView.exe are bundled in package/"
+
+          echo ""
+          echo "=== 3. Verify Python runtime & pxview-cli ==="
+          PY_DLL=$(ls package/libpython3*.dll 2>/dev/null | head -1 || true)
+          test -n "$PY_DLL" || { echo "FATAL: libpython3*.dll missing in package/"; exit 1; }
+          PY_VER=$(echo "$PY_DLL" | grep -oE '3\.[0-9]+' || true)
+          test -d "package/lib/python${PY_VER}/encodings" || { echo "FATAL: Python encodings stdlib missing"; exit 1; }
+          test -f package/libffi-8.dll || test -f package/libffi-7.dll || { echo "FATAL: libffi DLL missing"; exit 1; }
+          test -f package/pxview-cli.cmd || { echo "FATAL: pxview-cli.cmd missing"; exit 1; }
+          test -f package/python._pth || { echo "FATAL: python._pth missing"; exit 1; }
+          echo "  OK: Python ${PY_VER} (${PY_DLL}) + stdlib + libffi + pxview-cli verified"
+
+          echo ""
+          echo "=== 4. Verify bundled C decoders are ARM64 ==="
+          SAMPLE_DEC=$(ls package/c_decoders/*.dll 2>/dev/null | head -1 || true)
+          if [ -n "$SAMPLE_DEC" ]; then
+            DEC_HDR=$(llvm-readobj --file-header "$SAMPLE_DEC" | grep -i "Machine:" || true)
+            echo "  $SAMPLE_DEC -> $DEC_HDR"
+            if ! printf '%s' "$DEC_HDR" | grep -qi "ARM64"; then
+              echo "FATAL: C decoder $SAMPLE_DEC is NOT ARM64!" >&2
+              exit 1
+            fi
+          fi
+
+          echo ""
+          echo "=== 5. Headless smoke test (isolated PATH, no MSYS2 DLLs) ==="
+          PATH="/c/Windows/System32:/c/Windows" ./package/pxviewd.exe > headless_arm64.log 2>&1 &
+          PID=$!
+          REACHABLE=0
+          for _ in $(seq 1 60); do
+            if curl -s -o /dev/null -m 2 "http://127.0.0.1:10110/"; then
+              REACHABLE=1
+              break
+            fi
+            if ! kill -0 "$PID" 2>/dev/null; then
+              echo "FATAL: pxviewd.exe exited prematurely!" >&2
+              cat headless_arm64.log >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          kill "$PID" 2>/dev/null || true
+          wait "$PID" 2>/dev/null || true
+          if [ "$REACHABLE" -ne 1 ]; then
+            echo "FATAL: pxviewd.exe did not become reachable on MCP 10110" >&2
+            cat headless_arm64.log >&2 || true
+            exit 1
+          fi
+          echo "  OK: ARM64 pxviewd.exe booted cleanly with isolated PATH and responded on MCP 10110"
+
+      - name: Create Portable ZIP
+        run: |
+          VER="${{ steps.version.outputs.value }}"
+          ZIP_NAME="PXView-Windows-ARM64-Portable-${VER}.zip"
+          rm -f "$ZIP_NAME"
+          (cd package && zip -rq "../${ZIP_NAME}" .)
+          ls -lh "$ZIP_NAME"
+
+      - name: Upload Portable ZIP Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: PXView-Windows-ARM64-Portable-${{ steps.version.outputs.value }}
+          path: PXView-Windows-ARM64-Portable-${{ steps.version.outputs.value }}.zip
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Create GitHub Release (manual opt-in)
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            PXView-Windows-ARM64-Portable-${{ steps.version.outputs.value }}.zip
+          draft: true
+          name: PXView ${{ steps.version.outputs.value }} (Windows ARM64)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

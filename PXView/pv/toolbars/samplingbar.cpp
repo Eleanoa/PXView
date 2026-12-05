@@ -746,9 +746,9 @@ pxv_info("Update sample count list.");
   int mode = _device_agent->get_work_mode();
 
   if (mode == LOGIC) {
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)
     sw_depth = LogicMaxSWDepth64;
-#elif defined(__i386) || defined(_M_IX86)
+#else
     int ch_num = _session->get_ch_num(SR_CHANNEL_LOGIC);
     if (ch_num <= 0)
       sw_depth = LogicMaxSWDepth32;

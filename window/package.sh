@@ -2,19 +2,23 @@
 # =============================================================================
 # package.sh — Windows MinGW dependency bundling for PXView
 #
-# Run from the repo root (inside MSYS2/UCRT64 shell):
+# Run from the repo root (inside MSYS2 UCRT64 or CLANGARM64 shell):
 #   bash window/package.sh
 #
 # Prerequisites:
 #   - CMake build + install completed (install.dir/ must exist)
-#   - UCRT64 environment active (/ucrt64)
-#   - Python installed in UCRT64 (mingw-w64-python provides stdlib + .pyd)
+#   - MSYS2 MinGW environment active (/ucrt64 or /clangarm64)
+#   - Python installed in the active MSYS2 prefix (provides stdlib + .pyd)
 # =============================================================================
 set -e
+
+MINGW_PREFIX="${MINGW_PREFIX:-${MSYSTEM_PREFIX:-/ucrt64}}"
+MINGW_PREFIX="${MINGW_PREFIX%/}"
 
 echo "=== package.sh start ==="
 echo "Working directory: $(pwd)"
 echo "MSYSTEM: ${MSYSTEM:-not set}"
+echo "MINGW_PREFIX: $MINGW_PREFIX"
 
 rm -rf package
 mkdir package
@@ -43,15 +47,18 @@ else
 fi
 
 echo "=== Copying MinGW DLL dependencies ==="
-# --- Resolve MinGW DLL dependencies via ldd ---
-# This copies libpython3.14.dll, libgcc_s_seh-1.dll, libstdc++-6.dll, etc.
-../window/copy-deps.sh PXView.exe /ucrt64
+# --- Resolve MinGW DLL dependencies via copy-deps.sh (ntldd / ldd / objdump) ---
+# This copies libpython3.XX.dll, runtime DLLs (libgcc/libstdc++ on UCRT64 or
+# libc++/libunwind on CLANGARM64), Qt6 DLLs, etc.
+../window/copy-deps.sh PXView.exe "$MINGW_PREFIX"
+../window/copy-deps.sh pxviewd.exe "$MINGW_PREFIX"
 
 # --- Qt6 plugins ---
 mkdir -p plugins
-cp -r /ucrt64/share/qt6/plugins/* .
-../window/copy-deps.sh imageformats/qsvg.dll /ucrt64
-../window/copy-deps.sh imageformats/qjpeg.dll /ucrt64
+cp -r "${MINGW_PREFIX}/share/qt6/plugins/"* .
+[ -f platforms/qwindows.dll ] && ../window/copy-deps.sh platforms/qwindows.dll "$MINGW_PREFIX"
+[ -f imageformats/qsvg.dll ] && ../window/copy-deps.sh imageformats/qsvg.dll "$MINGW_PREFIX"
+[ -f imageformats/qjpeg.dll ] && ../window/copy-deps.sh imageformats/qjpeg.dll "$MINGW_PREFIX"
 
 # --- Python standard library ---
 # Detect Python version from the Python DLL that PXView.exe ACTUALLY links.
@@ -61,8 +68,18 @@ cp -r /ucrt64/share/qt6/plugins/* .
 echo "=== Python version detection ==="
 
 # Diagnostic: check what Python DLL PXView.exe actually links against
-PY_LINK_RAW=$(ldd PXView.exe 2>/dev/null | grep -iE '(lib)?python3[0-9._]*\.dll' || true)
-echo "PXView.exe Python DLL dependency (ldd):"
+# Prefer ntldd (supports ARM64 PE natively) over ldd, with objdump fallback.
+PY_LINK_RAW=""
+if command -v ntldd >/dev/null 2>&1; then
+    PY_LINK_RAW=$(ntldd -R PXView.exe 2>/dev/null | tr -d '\r' | grep -iE '(lib)?python3[0-9._]*\.dll' || true)
+fi
+if [ -z "$PY_LINK_RAW" ] && command -v ldd >/dev/null 2>&1; then
+    PY_LINK_RAW=$(ldd PXView.exe 2>/dev/null | tr -d '\r' | grep -iE '(lib)?python3[0-9._]*\.dll' || true)
+fi
+if [ -z "$PY_LINK_RAW" ] && command -v llvm-objdump >/dev/null 2>&1; then
+    PY_LINK_RAW=$(llvm-objdump -p PXView.exe 2>/dev/null | tr -d '\r' | grep -iE '(lib)?python3[0-9._]*\.dll' || true)
+fi
+echo "PXView.exe Python DLL dependency:"
 echo "$PY_LINK_RAW" | sed 's/^/  /'
 
 PY_VER=""
@@ -92,13 +109,13 @@ if [ -z "$PY_VER" ]; then
     fi
 fi
 
-# Method 3: Fallback — find libpython3.XX.dll in /ucrt64/bin
+# Method 3: Fallback — find libpython3.XX.dll in $MINGW_PREFIX/bin
 if [ -z "$PY_VER" ]; then
-echo "ldd did not find Python DLL, trying /ucrt64/bin/..."
-PY_DLL=$(ls /ucrt64/bin/libpython3*.dll 2>/dev/null | head -1)
+    echo "Dependency check did not find Python DLL, trying ${MINGW_PREFIX}/bin/..."
+    PY_DLL=$(ls "${MINGW_PREFIX}"/bin/libpython3*.dll 2>/dev/null | head -1 || true)
     if [ -n "$PY_DLL" ]; then
         PY_VER=$(echo "$(basename "$PY_DLL")" | grep -oE '3\.[0-9]+')
-        echo "Found MinGW Python DLL in /ucrt64/bin: $(basename "$PY_DLL") -> version $PY_VER"
+        echo "Found MinGW Python DLL in ${MINGW_PREFIX}/bin: $(basename "$PY_DLL") -> version $PY_VER"
     fi
 fi
 
@@ -120,7 +137,7 @@ else
     # extension modules copied below, so libffi/_ctypes stay ABI-compatible).
     # NOTE: Do NOT mix in python.org embeddable zip — its libffi-8.dll is a
     # different build than MinGW's _ctypes.pyd and breaks ctypes import.
-    MSYS_PYLIB="/ucrt64/lib/python${PY_VER}"
+    MSYS_PYLIB="${MINGW_PREFIX}/lib/python${PY_VER}"
     if [ -d "$MSYS_PYLIB" ]; then
         echo "Copying Python stdlib from MSYS2: $MSYS_PYLIB"
         mkdir -p "lib/python${PY_VER}"
@@ -146,18 +163,18 @@ else
     fi
 
     # Copy MinGW's compiled extension modules (.pyd)
-    if [ -d "/ucrt64/lib/python${PY_VER}/lib-dynload" ]; then
+    if [ -d "${MINGW_PREFIX}/lib/python${PY_VER}/lib-dynload" ]; then
         echo "Copying MinGW Python extension modules (.pyd)"
-        cp /ucrt64/lib/python${PY_VER}/lib-dynload/*.pyd "lib/python${PY_VER}/" 2>/dev/null || true
+        cp "${MINGW_PREFIX}/lib/python${PY_VER}/lib-dynload/"*.pyd "lib/python${PY_VER}/" 2>/dev/null || true
         echo "   [OK] .pyd files copied"
     else
-        echo "WARNING: /ucrt64/lib/python${PY_VER}/lib-dynload not found"
+        echo "WARNING: ${MINGW_PREFIX}/lib/python${PY_VER}/lib-dynload not found"
     fi
 
     # _ctypes.pyd (loaded by ctypes/__init__.py) links against libffi-8.dll,
     # which is NOT a dependency of libpython3.14.dll (so copy-deps.sh won't
     # pick it up). Copy it explicitly from MinGW so it stays ABI-compatible.
-    for ffi in /ucrt64/bin/libffi-8.dll /ucrt64/bin/libffi-7.dll; do
+    for ffi in "${MINGW_PREFIX}/bin/libffi-8.dll" "${MINGW_PREFIX}/bin/libffi-7.dll"; do
         if [ -f "$ffi" ]; then
             echo "Copying $ffi (required by _ctypes.pyd)"
             cp "$ffi" . 2>/dev/null || true
@@ -199,7 +216,7 @@ fi
 # name becomes the command name).
 CLI_SRC="../install.dir/share/pxview/python/pxview_automation/cli.py"
 PYTHON_EXE=""
-for cand in /ucrt64/bin/python.exe /ucrt64/bin/python3.exe; do
+for cand in "${MINGW_PREFIX}/bin/python.exe" "${MINGW_PREFIX}/bin/python3.exe"; do
     [ -f "$cand" ] && PYTHON_EXE="$cand" && break
 done
 if [ -f "$CLI_SRC" ] && [ -n "$PYTHON_EXE" ]; then
@@ -220,14 +237,14 @@ if [ -f "$CLI_SRC" ] && [ -n "$PYTHON_EXE" ]; then
 
     cp "$PYTHON_EXE" python.exe
 
-    # python.exe's own DLLs (libpython3.14.dll etc.) -- same MinGW runtime the
-    # decoders use, but ldd the interpreter explicitly to be self-contained.
-    ../window/copy-deps.sh python.exe /ucrt64
+    # python.exe's own DLLs (libpython3.XX.dll etc.) -- same MinGW runtime the
+    # decoders use, but scan the interpreter explicitly to be self-contained.
+    ../window/copy-deps.sh python.exe "$MINGW_PREFIX"
 
-    # Extension modules' extra DLLs that ldd-on-python.exe cannot see:
+    # Extension modules' extra DLLs that scanning python.exe cannot see:
     #   _bz2.pyd -> libbz2-1.dll, _lzma.pyd -> liblzma-5.dll
     # (zlib1/libffi are already handled above / by copy-deps of PXView.exe)
-    for extra in /ucrt64/bin/libbz2*.dll /ucrt64/bin/liblzma*.dll; do
+    for extra in "${MINGW_PREFIX}/bin/libbz2"*.dll "${MINGW_PREFIX}/bin/liblzma"*.dll; do
         [ -f "$extra" ] && cp "$extra" . 2>/dev/null || true
     done
 
@@ -253,7 +270,7 @@ rem For global terminal access, add this directory to PATH manually.
 EOF
     echo "   [OK] python.exe + python._pth + pxview-cli.cmd bundled"
 else
-    echo "NOTE: pxview-cli not bundled (need install.dir/share/pxview/python from 'ninja install' + /ucrt64/bin/python.exe)"
+    echo "NOTE: pxview-cli not bundled (need install.dir/share/pxview/python from 'ninja install' + ${MINGW_PREFIX}/bin/python.exe)"
 fi
 
 # --- Tauri desktop app (PXView Agent) ---

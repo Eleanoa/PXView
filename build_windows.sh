@@ -1,14 +1,15 @@
 #!/bin/bash
 # =============================================================================
 # build_windows.sh
-# PXView Windows 本机构建脚本 (x86_64, MSYS2/UCRT64)
+# PXView Windows 本机构建脚本 (支持 MSYS2 UCRT64 x86_64 与 CLANGARM64 ARM64)
 #
-# 基于 .github/workflows/build.yml Windows 作业,保持本地与 CI 一致
+# 基于 .github/workflows/build.yml 与 build-windows-arm64.yml,保持本地与 CI 一致
 #
 # 前置条件:
 #   1. 安装 MSYS2: https://www.msys2.org/
 #      或: choco install msys2
-#   2. 在 MSYS2 UCRT64 终端中运行此脚本
+#   2. x86_64: 在 MSYS2 UCRT64 终端中运行此脚本
+#      ARM64:  在 MSYS2 CLANGARM64 终端中运行此脚本 (需 Windows 11 ARM64 构建环境)
 #
 # 用法:
 #   ./build_windows.sh              # 完整构建 (依赖安装 + 编译 + 打包)
@@ -24,7 +25,7 @@ set -e
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$SCRIPT_DIR"
 
-VERSION="${PXVIEW_VERSION:-1.5.4}"
+VERSION="${PXVIEW_VERSION:-1.6.7}"
 INSTALL_PREFIX="$SCRIPT_DIR/install.dir"
 
 # 命令行参数解析
@@ -59,60 +60,75 @@ for arg in "$@"; do
 done
 
 TOTAL_STEPS=7
+
+# ── 检查 MSYS2 环境 ──────────────────────────────────────────────────────
+if [ -z "$MSYSTEM" ]; then
+    echo " [错误] 此脚本必须在 MSYS2 UCRT64 (x86_64) 或 CLANGARM64 (ARM64) 终端中运行!"
+    echo "   请安装 MSYS2 (https://www.msys2.org/)"
+    echo "   然后打开 'MSYS2 UCRT64' 或 'MSYS2 CLANGARM64' 终端运行此脚本"
+    exit 1
+fi
+
+case "$MSYSTEM" in
+    UCRT64)
+        ARCH_NAME="x86_64"
+        PKG_PREFIX="${MINGW_PACKAGE_PREFIX:-mingw-w64-ucrt-x86_64}"
+        ;;
+    CLANGARM64)
+        ARCH_NAME="ARM64"
+        PKG_PREFIX="${MINGW_PACKAGE_PREFIX:-mingw-w64-clang-aarch64}"
+        ;;
+    *)
+        ARCH_NAME="$(uname -m)"
+        PKG_PREFIX="${MINGW_PACKAGE_PREFIX:-mingw-w64-ucrt-x86_64}"
+        echo " [警告] 当前环境为 $MSYSTEM,建议使用 UCRT64 (x86_64) 或 CLANGARM64 (ARM64)"
+        echo ""
+        read -p " 是否继续? (y/N): " CONTINUE
+        [ "$CONTINUE" = "y" ] || exit 1
+        ;;
+esac
+
 echo "================================================"
-echo " PXView Windows 本机构建 (UCRT64)"
-echo " MSYS2:    ${MSYSTEM:-unknown}"
+echo " PXView Windows 本机构建 ($MSYSTEM / $ARCH_NAME)"
+echo " MSYS2:    ${MSYSTEM:-unknown} (${MINGW_PREFIX:-${MSYSTEM_PREFIX:-unknown}})"
+echo " 包前缀:   $PKG_PREFIX"
 echo " 版本:     $VERSION"
 echo "================================================"
 echo ""
 
-# ── 检查 MSYS2 环境 ──────────────────────────────────────────────────────
-if [ -z "$MSYSTEM" ]; then
-    echo " [错误] 此脚本必须在 MSYS2 UCRT64 终端中运行!"
-    echo "   请安装 MSYS2 (https://www.msys2.org/)"
-    echo "   然后打开 'MSYS2 UCRT64' 终端运行此脚本"
-    exit 1
-fi
-
-if [ "$MSYSTEM" != "UCRT64" ]; then
-    echo " [警告] 当前环境为 $MSYSTEM,建议使用 UCRT64"
-    echo "   请在 'MSYS2 UCRT64' 终端中运行此脚本"
-    echo ""
-    read -p " 是否继续? (y/N): " CONTINUE
-    [ "$CONTINUE" = "y" ] || exit 1
-fi
-echo ""
-
 # ── 步骤 1: 安装构建依赖 ──────────────────────────────────────────────────
-# 包列表与 .github/workflows/build.yml Windows 作业一致
+# 包列表与 .github/workflows/build.yml / build-windows-arm64.yml 保持一致
 # 注意: 使用 pkgconf 而非 pkg-config,避免与 cmake 依赖冲突
 if [ "$INSTALL_DEPS" = true ]; then
-    echo " [1/${TOTAL_STEPS}] 安装构建依赖..."
+    echo " [1/${TOTAL_STEPS}] 安装构建依赖 ($PKG_PREFIX)..."
     pacman -S --needed --noconfirm \
-        mingw-w64-ucrt-x86_64-toolchain \
-        mingw-w64-ucrt-x86_64-cmake \
-        mingw-w64-ucrt-x86_64-ninja \
-        mingw-w64-ucrt-x86_64-pkgconf \
-        mingw-w64-ucrt-x86_64-qt6-base \
-        mingw-w64-ucrt-x86_64-qt6-svg \
-        mingw-w64-ucrt-x86_64-qt6-websockets \
-        mingw-w64-ucrt-x86_64-glib2 \
-        mingw-w64-ucrt-x86_64-boost \
-        mingw-w64-ucrt-x86_64-fftw \
-        mingw-w64-ucrt-x86_64-zlib \
-        mingw-w64-ucrt-x86_64-python \
-        mingw-w64-ucrt-x86_64-libzip \
-        mingw-w64-ucrt-x86_64-nettle \
-        mingw-w64-ucrt-x86_64-libftdi \
-        mingw-w64-ucrt-x86_64-libusb \
-        mingw-w64-ucrt-x86_64-lcms2 \
+        "${PKG_PREFIX}-toolchain" \
+        "${PKG_PREFIX}-cmake" \
+        "${PKG_PREFIX}-ninja" \
+        "${PKG_PREFIX}-pkgconf" \
+        "${PKG_PREFIX}-qt6-base" \
+        "${PKG_PREFIX}-qt6-svg" \
+        "${PKG_PREFIX}-qt6-websockets" \
+        "${PKG_PREFIX}-qt6-multimedia" \
+        "${PKG_PREFIX}-qt6-serialport" \
+        "${PKG_PREFIX}-glib2" \
+        "${PKG_PREFIX}-boost" \
+        "${PKG_PREFIX}-fftw" \
+        "${PKG_PREFIX}-zlib" \
+        "${PKG_PREFIX}-python" \
+        "${PKG_PREFIX}-libzip" \
+        "${PKG_PREFIX}-nettle" \
+        "${PKG_PREFIX}-libftdi" \
+        "${PKG_PREFIX}-libusb" \
+        "${PKG_PREFIX}-lcms2" \
+        "${PKG_PREFIX}-ntldd" \
         zip unzip curl
 
-    # sdcc: 编译 fx2lafw 固件 (可选,CI 中不安装)
+    # sdcc: 编译 fx2lafw 固件 (可选,CLANGARM64 源中无原生 sdcc 包)
     if [ "$BUILD_FIRMWARE" = true ]; then
         echo "   安装 sdcc (fx2lafw 固件编译器)..."
-        pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-sdcc 2>/dev/null \
-            || echo "   [跳过] sdcc 安装失败,fx2lafw 固件将跳过"
+        pacman -S --needed --noconfirm "${PKG_PREFIX}-sdcc" 2>/dev/null \
+            || echo "   [跳过] ${PKG_PREFIX}-sdcc 不可用,fx2lafw 固件将跳过"
     fi
 
     echo "   [OK] 依赖安装完成"
@@ -150,7 +166,7 @@ if [ "$BUILD_WEBUI" = true ]; then
         cd "$SCRIPT_DIR"
     else
         echo "   [跳过] npm/node 未安装"
-        echo "   安装: pacman -S mingw-w64-ucrt-x86_64-nodejs"
+        echo "   安装: pacman -S ${PKG_PREFIX}-nodejs"
     fi
 else
     echo " [4/${TOTAL_STEPS}] 跳过 Web UI (--no-webui)"
@@ -178,9 +194,9 @@ if [ "$BUILD_PACKAGE" = true ]; then
     echo " [7/${TOTAL_STEPS}] 打包..."
 
     # Python runtime is bundled entirely from MSYS2 (see window/package.sh):
-    #   - python3XX.dll / libffi-8.dll via copy-deps.sh (ldd of PXView.exe)
-    #   - .pyd extension modules from /ucrt64/lib/pythonX.Y/lib-dynload
-    #   - stdlib from /ucrt64/lib/pythonX.Y
+    #   - libpython3.XX.dll / libffi-8.dll via copy-deps.sh
+    #   - .pyd extension modules from ${MINGW_PREFIX}/lib/pythonX.Y/lib-dynload
+    #   - stdlib from ${MINGW_PREFIX}/lib/pythonX.Y
     # We intentionally do NOT pull python.org embeddable zip, because its
     # libffi build is incompatible with MinGW's _ctypes.pyd (breaks ctypes).
 
@@ -201,8 +217,8 @@ if [ "$BUILD_PACKAGE" = true ]; then
         echo ""
         echo "   创建 NSIS 安装程序..."
         if command -v makensis >/dev/null 2>&1; then
-            makensis "/DPRODUCT_VERSION=$VERSION" window_nisi.nsi
-            INSTALLER="PXView-Windows-x86_64-Setup-$VERSION.exe"
+            makensis "/DPRODUCT_VERSION=$VERSION" "/DPRODUCT_ARCH=$ARCH_NAME" window_nisi.nsi
+            INSTALLER="PXView-Windows-${ARCH_NAME}-Setup-$VERSION.exe"
             if [ -f "$INSTALLER" ]; then
                 echo "   [OK] NSIS 安装程序: $INSTALLER"
             else

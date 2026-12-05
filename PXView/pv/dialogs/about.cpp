@@ -54,7 +54,7 @@ About::About(QWidget *parent) :
         QString arch = "x86";
     #elif defined(__arm__) || defined(_M_ARM)
         QString arch = "arm";
-    #elif defined(__aarch64__)
+    #elif defined(__aarch64__) || defined(_M_ARM64)
         QString arch = "arm64";
     #else
         QString arch = "other";

@@ -12,6 +12,9 @@ Unicode true
 !ifndef PRODUCT_VERSION
   !define PRODUCT_VERSION "1.6.7"
 !endif
+!ifndef PRODUCT_ARCH
+  !define PRODUCT_ARCH "x86_64"
+!endif
 !define PRODUCT_PUBLISHER "pxview"
 !define PRODUCT_WEB_SITE "http://www.pxview.com"
 !define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\PXView.exe"
@@ -102,7 +105,7 @@ LangString AssocSrzip ${LANG_ENGLISH} "Associate .srzip files (Sigrok session ar
 LangString AssocSrzip ${LANG_SIMPCHINESE} "关联 .srzip 文件（Sigrok 会话归档）"
 
 Name "${PRODUCT_NAME} ${PRODUCT_VERSION}"
-OutFile "PXView-Windows-x86_64-Setup-${PRODUCT_VERSION}.exe"
+OutFile "PXView-Windows-${PRODUCT_ARCH}-Setup-${PRODUCT_VERSION}.exe"
 InstallDir "$PROGRAMFILES\PXView"
 InstallDirRegKey HKLM "${PRODUCT_UNINST_KEY}" "UninstallString"
 ShowInstDetails show

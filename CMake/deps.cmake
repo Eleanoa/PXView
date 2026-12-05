@@ -9,29 +9,46 @@ include_directories(
 )
 
 #===============================================================================
-#= UCRT64 prefix detection (needed by both glib path fix and Python3)
+#= MSYS2 MinGW prefix detection (UCRT64 / CLANGARM64 / CLANG64 / MINGW64)
+#  Needed by both glib path fix and Python3 detection.
 #-------------------------------------------------------------------------------
-set(_ucrt64_prefix "")
-# Detect UCRT64 prefix on Windows. CMake's EXISTS uses Windows paths,
-# so /ucrt64 (MSYS2 internal path) won't work outside the MSYS2 shell.
-if(EXISTS "/ucrt64/bin")
-	# Inside MSYS2 shell — Unix-style path works
-	set(_ucrt64_prefix "/ucrt64")
-elseif(EXISTS "C:/msys64/ucrt64/bin")
-	# Windows native — common MSYS2 installation path
-	set(_ucrt64_prefix "C:/msys64/ucrt64")
-else()
-	# Try to derive from MSYSTEM_PREFIX or C compiler path
-	if(DEFINED ENV{MSYSTEM_PREFIX} AND EXISTS "$ENV{MSYSTEM_PREFIX}/bin")
-		set(_ucrt64_prefix "$ENV{MSYSTEM_PREFIX}")
-	elseif(CMAKE_C_COMPILER)
-		get_filename_component(_cc_dir "${CMAKE_C_COMPILER}" DIRECTORY)
-		get_filename_component(_cc_parent "${_cc_dir}" DIRECTORY)
-		if(EXISTS "${_cc_parent}/bin/python3.exe")
-			set(_ucrt64_prefix "${_cc_parent}")
-		endif()
+set(_msys_prefix "")
+# Detect active MSYS2 subsystem prefix on Windows.
+# Prioritize CMAKE_C_COMPILER's parent directory first: native Windows CMake
+# resolves it to the real host path (e.g. C:/msys64/clangarm64 or GitHub
+# Actions' D:/a/_temp/msys64/clangarm64), whereas MSYS virtual paths like
+# /clangarm64 from $ENV{MSYSTEM_PREFIX} fail CMake's EXISTS() outside MSYS CMake.
+if(CMAKE_C_COMPILER)
+	get_filename_component(_cc_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+	get_filename_component(_cc_parent "${_cc_dir}" DIRECTORY)
+	if(EXISTS "${_cc_parent}/bin/python3.exe")
+		set(_msys_prefix "${_cc_parent}")
 	endif()
 endif()
+if(NOT _msys_prefix AND DEFINED ENV{MSYSTEM_PREFIX} AND NOT "$ENV{MSYSTEM_PREFIX}" STREQUAL "")
+	if(EXISTS "$ENV{MSYSTEM_PREFIX}/bin")
+		set(_msys_prefix "$ENV{MSYSTEM_PREFIX}")
+	elseif(EXISTS "C:/msys64$ENV{MSYSTEM_PREFIX}/bin")
+		set(_msys_prefix "C:/msys64$ENV{MSYSTEM_PREFIX}")
+	endif()
+endif()
+if(NOT _msys_prefix AND DEFINED ENV{MINGW_PREFIX} AND NOT "$ENV{MINGW_PREFIX}" STREQUAL "")
+	if(EXISTS "$ENV{MINGW_PREFIX}/bin")
+		set(_msys_prefix "$ENV{MINGW_PREFIX}")
+	elseif(EXISTS "C:/msys64$ENV{MINGW_PREFIX}/bin")
+		set(_msys_prefix "C:/msys64$ENV{MINGW_PREFIX}")
+	endif()
+endif()
+if(NOT _msys_prefix)
+	# Fallback for Windows native shells (PowerShell/cmd) without MSYSTEM_PREFIX
+	if(EXISTS "/ucrt64/bin")
+		set(_msys_prefix "/ucrt64")
+	elseif(EXISTS "C:/msys64/ucrt64/bin")
+		set(_msys_prefix "C:/msys64/ucrt64")
+	endif()
+endif()
+# Keep legacy alias for downstream CMake files
+set(_ucrt64_prefix "${_msys_prefix}")
 
 #===============================================================================
 #= glib-2.0
@@ -46,11 +63,11 @@ message("----- glib-2.0:")
 message(STATUS "	 includes:" ${GLIB_INCLUDE_DIRS})
 message(STATUS "	 libraries:" ${GLIB_LIBDIR}/libglib-2.0.*)
 # FindPkgConfig (pkg_search_module) on this setup can emit MSYS-style paths
-# (/ucrt64/...) which the native Windows compiler cannot resolve. Convert any
-# such prefix back to the real MSYS2 install path when detected.
-if(CMAKE_HOST_WIN32 AND _ucrt64_prefix AND GLIB_INCLUDE_DIRS MATCHES "^/ucrt64/")
-	string(REPLACE "/ucrt64/" "${_ucrt64_prefix}/" GLIB_INCLUDE_DIRS "${GLIB_INCLUDE_DIRS}")
-	string(REPLACE "/ucrt64/" "${_ucrt64_prefix}/" GLIB_LIBDIR "${GLIB_LIBDIR}")
+# (/ucrt64/..., /clangarm64/...) which the native Windows compiler cannot
+# resolve. Convert any such prefix back to the real MSYS2 install path.
+if(CMAKE_HOST_WIN32 AND _msys_prefix AND GLIB_INCLUDE_DIRS MATCHES "(^|;)/(ucrt64|clangarm64|clang64|mingw64)/")
+	string(REGEX REPLACE "(^|;)/(ucrt64|clangarm64|clang64|mingw64)/" "\\1${_msys_prefix}/" GLIB_INCLUDE_DIRS "${GLIB_INCLUDE_DIRS}")
+	string(REGEX REPLACE "(^|;)/(ucrt64|clangarm64|clang64|mingw64)/" "\\1${_msys_prefix}/" GLIB_LIBDIR "${GLIB_LIBDIR}")
 	message(STATUS "	 [fixed] glib paths -> ${GLIB_INCLUDE_DIRS}")
 endif()
 include_directories(${GLIB_INCLUDE_DIRS})
@@ -71,12 +88,12 @@ link_directories(${GLIB_LIBDIR})
 # Use standard GIL Python (not free-threaded) — MSYS2's free-threaded Python
 # (python3.14t) has broken sys.path and ABI conflicts in extension modules.
 
-if(_ucrt64_prefix)
+if(_msys_prefix)
 	set(Python3_FIND_REGISTRY NEVER)
-	if(EXISTS "${_ucrt64_prefix}/bin/python3.exe")
-		set(Python3_ROOT_DIR "${_ucrt64_prefix}")
-		set(_py_source "ucrt64-standard")
-		message(STATUS "UCRT64 standard Python detected")
+	if(EXISTS "${_msys_prefix}/bin/python3.exe")
+		set(Python3_ROOT_DIR "${_msys_prefix}")
+		set(_py_source "msys2-standard (${_msys_prefix})")
+		message(STATUS "MSYS2 standard Python detected at ${_msys_prefix}")
 	endif()
 endif()
 
