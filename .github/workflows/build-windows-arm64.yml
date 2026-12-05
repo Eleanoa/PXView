@@ -223,13 +223,18 @@ jobs:
 
           echo ""
           echo "=== 2. Verify all MinGW DLL dependencies are bundled in package/ ==="
+          # Check direct imports of PXView.exe / pxviewd.exe (ignoring Windows virtual API sets)
+          for BIN in package/PXView.exe package/pxviewd.exe; do
+            DIRECT_MISSING=$(ntldd "$BIN" 2>&1 | tr -d '\r' | grep -i "not found" | grep -viE '^[[:space:]]*(api-ms-win-|ext-ms-win-)' || true)
+            if [ -n "$DIRECT_MISSING" ]; then
+              echo "FATAL: Unresolved direct DLL dependencies in $BIN:" >&2
+              echo "$DIRECT_MISSING" >&2
+              exit 1
+            fi
+          done
+          # Verify every transitive /clangarm64 DLL resolved by ntldd -R is copied into package/
+          # (Ignore system DLLs' virtual api-ms-win-* / ext-ms-win-* / optional OS delay-loads)
           RAW_NTLDD=$(ntldd -R package/PXView.exe 2>&1 | tr -d '\r' || true)
-          NOT_FOUND=$(printf '%s\n' "$RAW_NTLDD" | grep -i "not found" || true)
-          if [ -n "$NOT_FOUND" ]; then
-            echo "FATAL: Unresolved DLL dependencies in package/PXView.exe:" >&2
-            echo "$NOT_FOUND" >&2
-            exit 1
-          fi
           MISSING_COUNT=0
           while IFS= read -r win_dep; do
             [ -n "$win_dep" ] || continue
@@ -292,6 +297,7 @@ jobs:
             sleep 1
           done
           kill "$PID" 2>/dev/null || true
+          /c/Windows/System32/taskkill.exe //F //IM pxviewd.exe >/dev/null 2>&1 || true
           wait "$PID" 2>/dev/null || true
           if [ "$REACHABLE" -ne 1 ]; then
             echo "FATAL: pxviewd.exe did not become reachable on MCP 10110" >&2
