@@ -237,6 +237,7 @@ jobs:
           RAW_NTLDD=$(ntldd -R package/PXView.exe 2>&1 | tr -d '\r' || true)
           MISSING_COUNT=0
           while IFS= read -r win_dep; do
+            win_dep="${win_dep%"${win_dep##*[![:space:]]}"}"
             [ -n "$win_dep" ] || continue
             unix_dep=$(cygpath -u "$win_dep" 2>/dev/null || printf '%s' "$win_dep")
             unix_lc=$(printf '%s' "$unix_dep" | tr '[:upper:]' '[:lower:]')
@@ -249,7 +250,7 @@ jobs:
                 fi
                 ;;
             esac
-          done < <(printf '%s\n' "$RAW_NTLDD" | sed -n 's/.*=>[[:space:]]*\(.*\)[[:space:]]*(0x[0-9a-fA-F]*).*/\1/p')
+          done < <(printf '%s\n' "$RAW_NTLDD" | sed -n 's/.*=>[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*(0x[0-9a-fA-F]*).*/\1/p')
           if [ "$MISSING_COUNT" -gt 0 ]; then
             echo "FATAL: $MISSING_COUNT CLANGARM64 DLL(s) were not bundled into package/" >&2
             exit 1

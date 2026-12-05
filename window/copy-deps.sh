@@ -36,6 +36,7 @@ if command -v ntldd >/dev/null 2>&1; then
     if [ -n "$raw_ntldd" ]; then
         resolver="ntldd"
         while IFS= read -r win_path; do
+            win_path="${win_path%"${win_path##*[![:space:]]}"}"
             [ -n "$win_path" ] || continue
             unix_path=$(cygpath -u "$win_path" 2>/dev/null || printf '%s' "$win_path")
             unix_lc=$(printf '%s' "$unix_path" | tr '[:upper:]' '[:lower:]')
@@ -44,7 +45,7 @@ if command -v ntldd >/dev/null 2>&1; then
                     deps_to_copy="${deps_to_copy}${unix_path}"$'\n'
                     ;;
             esac
-        done < <(printf '%s\n' "$raw_ntldd" | sed -n 's/.*=>[[:space:]]*\(.*\)[[:space:]]*(0x[0-9a-fA-F]*).*/\1/p')
+        done < <(printf '%s\n' "$raw_ntldd" | sed -n 's/.*=>[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*(0x[0-9a-fA-F]*).*/\1/p')
     fi
 fi
 
